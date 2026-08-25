@@ -3,7 +3,7 @@ from typing import List, Optional
 from app.schemas.issue import IssueCreate, IssueUpdate, IssueResponse, CommentCreate
 from app.services.issue_service import IssueService
 from app.api.dependencies import get_current_user
-from app.core.database import get_database
+from app.core.database import get_db
 
 router = APIRouter(prefix="/api/issues", tags=["Issues"])
 
@@ -12,7 +12,7 @@ async def get_all_issues(
     status: Optional[str] = Query(None),
     limit: int = Query(100, ge=1, le=1000),
     skip: int = Query(0, ge=0),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     issue_service = IssueService(db)
     return await issue_service.get_all_issues(status=status, limit=limit, skip=skip)
@@ -27,7 +27,7 @@ async def create_issue(
     difficulty: str = Form("medium"),
     picture: Optional[UploadFile] = File(None),
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     
     # Convert empty strings to None, otherwise parse as float
@@ -66,7 +66,7 @@ async def create_issue(
 @router.get("/{issue_id}", response_model=IssueResponse)
 async def get_issue(
     issue_id: str,
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     issue_service = IssueService(db)
     return await issue_service.get_issue_by_id(issue_id)
@@ -76,7 +76,7 @@ async def update_issue(
     issue_id: str,
     update_data: IssueUpdate,
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     issue_service = IssueService(db)
     return await issue_service.update_issue(issue_id, update_data, current_user)
@@ -86,7 +86,7 @@ async def resolve_issue(
     issue_id: str,
     resolution_picture: UploadFile = File(..., description="Picture taken at the resolved location with GPS data"),
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """
     Resolve an issue with GPS verification
@@ -111,39 +111,18 @@ async def resolve_issue(
         resolution_picture=resolution_picture
     )
 
-# # If you want to make it optional (for backward compatibility during migration)
-# @router.post("/{issue_id}/resolve-without-verification", response_model=IssueResponse)
-# async def resolve_issue_without_verification(
-#     issue_id: str,
-#     current_user: dict = Depends(get_current_user),
-#     db = Depends(get_database)
-# ):
-#     """
-#     Resolve an issue WITHOUT GPS verification (legacy endpoint)
-    
-#     This endpoint is for backward compatibility. 
-#     The main /resolve endpoint should be used for new resolutions.
-#     """
-#     issue_service = IssueService(db)
-    
-#     return await issue_service.resolve_issue(
-#         issue_id=issue_id,
-#         username=current_user["username"],
-#         resolution_picture=None  # No verification
-#     )
-
 @router.post("/{issue_id}/comments", response_model=IssueResponse)
 async def add_comment(
     issue_id: str,
     comment_data: CommentCreate,
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     issue_service = IssueService(db)
     return await issue_service.add_comment(issue_id, comment_data, current_user)
 
 @router.get("/{issue_id}/comments")
-async def get_comments(issue_id: str, db=Depends(get_database)):
+async def get_comments(issue_id: str, db=Depends(get_db)):
     issue_service = IssueService(db)
     comments = await issue_service.get_comments(issue_id)
     return comments

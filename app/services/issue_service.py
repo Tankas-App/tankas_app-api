@@ -1,7 +1,6 @@
 from datetime import datetime
 from typing import List, Optional
-from motor.motor_asyncio import AsyncIOMotorDatabase
-from bson import ObjectId
+from supabase import Client
 from fastapi import HTTPException, status, UploadFile
 from app.schemas.issue import IssueCreate, IssueUpdate, IssueResponse, CommentCreate, CommentResponse
 from app.services.location_service import LocationService
@@ -12,41 +11,29 @@ from app.utils.exif_helper import extract_gps_from_image
 from math import radians, sin, cos, sqrt, atan2
 
 class IssueService:
-    def __init__(self, db: AsyncIOMotorDatabase):
-        self.db = db
-        self.issues_collection = db.issues
-        self.users_collection = db.users
+    def __init__(self, supabase: Client):
+        self.supabase = supabase
         self.location_service = LocationService()
         self.storage_service = StorageService()
-        # Maximum distance in meters for GPS verification
         self.MAX_VERIFICATION_DISTANCE = 100
     
     def calculate_distance(self, lat1: float, lon1: float, lat2: float, lon2: float) -> float:
         """Calculate distance between two GPS coordinates in meters using Haversine formula"""
-        R = 6371000  # Earth's radius in meters
-        
+        R = 6371000
         lat1_rad = radians(lat1)
         lat2_rad = radians(lat2)
         delta_lat = radians(lat2 - lat1)
         delta_lon = radians(lon2 - lon1)
-        
         a = sin(delta_lat / 2) ** 2 + cos(lat1_rad) * cos(lat2_rad) * sin(delta_lon / 2) ** 2
         c = 2 * atan2(sqrt(a), sqrt(1 - a))
-        
-        distance = R * c
-        return distance
+        return R * c
     
     async def create_issue(
         self, 
         issue_data: IssueCreate, 
-        username: str,
+        user_id: str,
         picture: Optional[UploadFile] = None
     ) -> IssueResponse:
-        # Get user
-        user = await self.users_collection.find_one({"username": username})
-        if not user:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-        
         # Variables for location
         latitude = issue_data.latitude
         longitude = issue_data.longitude
@@ -58,66 +45,54 @@ class IssueService:
 
         # If picture is provided and no coordinates given, try to extract from EXIF
         if picture_bytes and (latitude is None or longitude is None):
-            print(f"No coordinates provided. Attempting to extract GPS from image EXIF...")
-            
-            # Try to extract GPS from EXIF
             gps_coords = extract_gps_from_image(picture_bytes)
-            
             if gps_coords:
                 latitude, longitude = gps_coords
-                print(f"GPS extracted from EXIF: Lat={latitude}, Lng={longitude}")
-            else:
-                print(f"No GPS data found in image EXIF")
             
-        # Validate that we have coordinates (either from form or EXIF)
-        if latitude is None or longitude is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, 
-                detail="Location required: Either provide coordinates or upload an image with GPS data"
-            )
-
         # Validate coordinates
+        if latitude is None or longitude is None:
+            raise HTTPException(status_code=400, detail="Location required")
+
         if not self.location_service.validate_coordinates(latitude, longitude):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, 
-                detail=f"Invalid coordinates: Lat={latitude}, Lng={longitude}"
-            )
+            raise HTTPException(status_code=400, detail="Invalid coordinates")
         
-        # Upload picture if provided (we already have the bytes)
+        # Upload picture
         picture_url = None
         if picture_bytes:
             picture_url = await self.storage_service.save_upload_file_bytes(picture_bytes, picture.filename)
         
-        # Calculate points
         points = calculate_points(issue_data.difficulty, issue_data.priority)
         
-        # Create issue
+        # Create issue in Supabase
+        # PostGIS WKT format: POINT(lng lat)
+        location_wkt = f"POINT({longitude} {latitude})"
+        
         issue_dict = {
-            "user_id": str(user["_id"]),
+            "user_id": user_id,
             "title": issue_data.title,
             "description": issue_data.description,
-            "location": self.location_service.create_geojson(latitude, longitude),
+            "location": location_wkt,
             "picture_url": picture_url,
             "priority": issue_data.priority,
             "difficulty": issue_data.difficulty,
             "status": "open",
             "points_assigned": points,
-            "comments": [],
-            "created_at": datetime.now(),
-            "updated_at": datetime.now()
+            "created_at": datetime.now().isoformat(),
+            "updated_at": datetime.now().isoformat()
         }
         
-        issue = IssueModel(**issue_dict)
-        result = await self.issues_collection.insert_one(issue.model_dump(by_alias=True, exclude={"id"}))
+        response = self.supabase.table("issues").insert(issue_dict).execute()
         
-        # Update user's tasks_reported
-        await self.users_collection.update_one(
-            {"_id": user["_id"]},
-            {"$inc": {"tasks_reported": 1}}
-        )
-        
-        # Fetch and return created issue
-        return await self.get_issue_by_id(str(result.inserted_id))
+        # Handle dict response
+        if isinstance(response, dict):
+            data = response.get("data", [])
+        else:
+            data = response.data if hasattr(response, 'data') else []
+            
+        if not data:
+            raise HTTPException(status_code=500, detail="Failed to create issue")
+            
+        return self._format_issue_response(data[0])
     
     async def get_all_issues(
         self, 
@@ -125,212 +100,176 @@ class IssueService:
         limit: int = 100,
         skip: int = 0
     ) -> List[IssueResponse]:
-        query = {}
+        query = self.supabase.table("issues").select("*")
         if status:
-            query["status"] = status
+            query = query.eq("status", status)
+            
+        response = query.order("created_at", desc=True).range(skip, skip + limit - 1).execute()
         
-        issues = await self.issues_collection.find(query).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
-        
-        return [self._format_issue_response(issue) for issue in issues]
+        # Handle dict response
+        if isinstance(response, dict):
+            data = response.get("data", [])
+        else:
+            data = response.data if hasattr(response, 'data') else []
+            
+        return [self._format_issue_response(issue) for issue in data]
     
     async def get_issue_by_id(self, issue_id: str) -> IssueResponse:
-        issue = await self.issues_collection.find_one({"_id": ObjectId(issue_id)})
-        if not issue:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+        response = self.supabase.table("issues").select("*").eq("id", issue_id).execute()
         
-        return self._format_issue_response(issue)
+        # Handle dict response
+        if isinstance(response, dict):
+            data = response.get("data", [])
+        else:
+            data = response.data if hasattr(response, 'data') else []
+            
+        if not data:
+            raise HTTPException(status_code=404, detail="Issue not found")
+        return self._format_issue_response(data[0])
     
-    async def update_issue(self, issue_id: str, update_data: IssueUpdate, username: str) -> IssueResponse:
-        # Get issue
-        issue = await self.issues_collection.find_one({"_id": ObjectId(issue_id)})
-        if not issue:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
-        
-        # Get user
-        user = await self.users_collection.find_one({"username": username})
-        
+    async def update_issue(self, issue_id: str, update_data: IssueUpdate, user_id: str) -> IssueResponse:
         # Check ownership
-        if issue["user_id"] != user["_id"]:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to update this issue")
+        existing = await self.get_issue_by_id(issue_id)
+        if existing.user_id != user_id:
+            raise HTTPException(status_code=403, detail="Not authorized")
         
         update_dict = update_data.model_dump(exclude_unset=True)
-        update_dict["updated_at"] = datetime.now()
+        update_dict["updated_at"] = datetime.now().isoformat()
         
-        await self.issues_collection.update_one(
-            {"_id": ObjectId(issue_id)},
-            {"$set": update_dict}
-        )
+        response = self.supabase.table("issues").update(update_dict).eq("id", issue_id).execute()
         
-        return await self.get_issue_by_id(issue_id)
+        # Handle dict response
+        if isinstance(response, dict):
+            data = response.get("data", [])
+        else:
+            data = response.data if hasattr(response, 'data') else []
+            
+        return self._format_issue_response(data[0])
     
     async def resolve_issue(
         self, 
         issue_id: str, 
-        username: str,
+        user_id: str,
         resolution_picture: Optional[UploadFile] = None
     ) -> IssueResponse:
-        """
-        Resolve an issue with GPS verification
-        - Requires a picture with GPS data
-        - Verifies user is within MAX_VERIFICATION_DISTANCE of original issue location
-        """
-        # Get issue
-        issue = await self.issues_collection.find_one({"_id": ObjectId(issue_id)})
-        if not issue:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+        issue = await self.get_issue_by_id(issue_id)
         
-        if issue["status"] == "resolved":
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Issue already resolved")
-        
-        # Get user
-        user = await self.users_collection.find_one({"username": username})
-        if not user:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-        
-        # Require resolution picture
+        if issue.status == "resolved":
+            raise HTTPException(status_code=400, detail="Issue already resolved")
+            
         if not resolution_picture:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Resolution picture is required to verify you are at the location"
-            )
-        
-        # Validate file type
-        if not resolution_picture.content_type or not resolution_picture.content_type.startswith('image/'):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="File must be an image"
-            )
-        
-        # Read picture bytes
+            raise HTTPException(status_code=400, detail="Resolution picture required")
+            
         picture_bytes = await resolution_picture.read()
-        
-        # Extract GPS from resolution picture
         resolution_gps = extract_gps_from_image(picture_bytes)
         
         if not resolution_gps:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Could not extract GPS data from image. Please ensure location services are enabled when taking the photo."
-            )
-        
-        resolution_lat, resolution_lng = resolution_gps
-        
-        # Get original issue location
-        original_lat, original_lng = self.location_service.extract_coordinates(issue["location"])
-        
-        # Calculate distance between locations
-        distance = self.calculate_distance(
-            original_lat,
-            original_lng,
-            resolution_lat,
-            resolution_lng
-        )
-        
-        print(f"GPS Verification: Distance between locations = {distance:.2f}m (max: {self.MAX_VERIFICATION_DISTANCE}m)")
-        
-        # Verify user is within acceptable range
-        if distance > self.MAX_VERIFICATION_DISTANCE:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"You must be at the issue location to resolve it. You are {distance:.0f}m away (maximum allowed: {self.MAX_VERIFICATION_DISTANCE}m)"
-            )
-        
-        # Upload resolution picture to Cloudinary
-        resolution_picture_url = await self.storage_service.save_upload_file_bytes(
-            picture_bytes, 
-            resolution_picture.filename,
-            folder="resolutions"
-        )
-        
-        # Update issue with resolution data
-        await self.issues_collection.update_one(
-            {"_id": ObjectId(issue_id)},
-            {
-                "$set": {
-                    "status": "resolved",
-                    "resolved_by": user["_id"],
-                    "resolved_at": datetime.now(),
-                    "resolution_picture_url": resolution_picture_url,
-                    "resolution_location": self.location_service.create_geojson(resolution_lat, resolution_lng),
-                    "verification_distance_meters": round(distance, 2),
-                    "updated_at": datetime.now()
-                }
-            }
-        )
-        
-        # Award points to resolver
-        await self.users_collection.update_one(
-            {"_id": user["_id"]},
-            {
-                "$inc": {
-                    "points": issue["points_assigned"],
-                    "tasks_completed": 1,
-                    "areas_cleaned": 1
-                }
-            }
-        )
-        
-        # Distribute pledges to resolver
-        from app.services.pledge_service import PledgeService
-        pledge_service = PledgeService(self.db)
-        pledge_distribution = await pledge_service.distribute_pledges(issue_id, user["_id"])
-        
-        print(f"✅ Distributed pledges: {pledge_distribution}")
-        print(f"✅ Issue resolved with GPS verification (distance: {distance:.2f}m)")
+            raise HTTPException(status_code=400, detail="No GPS in resolution picture")
             
-        return await self.get_issue_by_id(issue_id)
-    
-    async def add_comment(self, issue_id: str, comment_data: CommentCreate, username: str) -> IssueResponse:
-        # Get user
-        user = await self.users_collection.find_one({"username": username})
-        if not user:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+        res_lat, res_lng = resolution_gps
         
-        # Check if issue exists
-        issue = await self.issues_collection.find_one({"_id": ObjectId(issue_id)})
-        if not issue:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+        # Calculate distance
+        distance = self.calculate_distance(issue.latitude, issue.longitude, res_lat, res_lng)
         
-        # Create comment
-        comment = {
-            "user_id": user["_id"],
-            "username": user["username"],
-            "avatar": user["avatar"],
-            "comment": comment_data.comment,
-            "created_at": datetime.now()
+        if distance > self.MAX_VERIFICATION_DISTANCE:
+            raise HTTPException(status_code=400, detail=f"Too far away: {distance:.0f}m")
+            
+        # Upload picture
+        res_url = await self.storage_service.save_upload_file_bytes(
+            picture_bytes, resolution_picture.filename, folder="resolutions"
+        )
+        
+        # Update issue
+        update_data = {
+            "status": "resolved",
+            "resolved_by": user_id,
+            "resolved_at": datetime.now().isoformat(),
+            "resolution_picture_url": res_url,
+            "resolution_location": f"POINT({res_lng} {res_lat})",
+            "verification_distance_meters": round(distance, 2),
+            "updated_at": datetime.now().isoformat()
         }
         
-        # Add comment to issue
-        await self.issues_collection.update_one(
-            {"_id": ObjectId(issue_id)},
-            {
-                "$push": {"comments": comment},
-                "$set": {"updated_at": datetime.now()}
-            }
-        )
+        self.supabase.table("issues").update(update_data).eq("id", issue_id).execute()
         
+        # Award points (RPC call or direct update if RLS allows)
+        # Assuming we can update profiles directly for now
+        # Ideally this should be a database function/trigger
+        user_res = self.supabase.table("profiles").select("points, tasks_completed, areas_cleaned").eq("id", user_id).execute()
+        
+        # Handle dict response
+        if isinstance(user_res, dict):
+            user_data = user_res.get("data", [])
+        else:
+            user_data = user_res.data if hasattr(user_res, 'data') else []
+            
+        if user_data:
+            user = user_data[0]
+            new_points = (user.get("points") or 0) + issue.points_assigned
+            self.supabase.table("profiles").update({
+                "points": new_points,
+                "tasks_completed": (user.get("tasks_completed") or 0) + 1,
+                "areas_cleaned": (user.get("areas_cleaned") or 0) + 1
+            }).eq("id", user_id).execute()
+            
         return await self.get_issue_by_id(issue_id)
-    
+
+    async def add_comment(self, issue_id: str, comment_data: CommentCreate, user_id: str) -> IssueResponse:
+        comment_dict = {
+            "issue_id": issue_id,
+            "user_id": user_id,
+            "content": comment_data.comment,
+            "created_at": datetime.now().isoformat()
+        }
+        self.supabase.table("comments").insert(comment_dict).execute()
+        return await self.get_issue_by_id(issue_id)
+
+    async def get_comments(self, issue_id: str):
+        # Join with profiles to get user info
+        response = self.supabase.table("comments").select("*, profiles(username, avatar)").eq("issue_id", issue_id).execute()
+        
+        # Handle dict response
+        if isinstance(response, dict):
+            data = response.get("data", [])
+        else:
+            data = response.data if hasattr(response, 'data') else []
+        
+        formatted = []
+        for c in data:
+            profile = c.get("profiles") or {}
+            formatted.append({
+                "_id": c["id"],
+                "user": {
+                    "id": c["user_id"],
+                    "username": profile.get("username"),
+                    "avatar": profile.get("avatar")
+                },
+                "content": c["content"],
+                "created_at": c["created_at"]
+            })
+        return formatted
+
     def _format_issue_response(self, issue: dict) -> IssueResponse:
-        lat, lng = self.location_service.extract_coordinates(issue["location"])
+        # Parse location (WKT or GeoJSON)
+        # Supabase returns GeoJSON object for geography columns usually
+        lat, lng = 0.0, 0.0
+        if issue.get("location"):
+            # If it's a dict (GeoJSON)
+            if isinstance(issue["location"], dict) and "coordinates" in issue["location"]:
+                lng, lat = issue["location"]["coordinates"]
+            # If it's WKT string (unlikely with supabase-py but possible)
+            elif isinstance(issue["location"], str) and "POINT" in issue["location"]:
+                parts = issue["location"].replace("POINT(", "").replace(")", "").split()
+                lng, lat = float(parts[0]), float(parts[1])
         
-        # Handle resolution location if exists
-        resolution_lat, resolution_lng = None, None
-        if issue.get("resolution_location"):
-            resolution_lat, resolution_lng = self.location_service.extract_coordinates(issue["resolution_location"])
-        
-        comments = [
-            CommentResponse(
-                user_id=str(comment["user_id"]),
-                username=comment["username"],
-                comment=comment["comment"],
-                created_at=comment["created_at"]
-            )
-            for comment in issue.get("comments", [])
-        ]
+        # Fetch comments if needed, or return empty list (IssueResponse expects comments)
+        # For list view, we might not want to fetch all comments.
+        # For detail view, we usually do.
+        # For now, return empty list to avoid N+1 queries in list view.
+        # Detail view can fetch comments separately or we can join.
         
         return IssueResponse(
-            id=str(issue["_id"]),
+            id=str(issue["id"]),
             user_id=str(issue["user_id"]),
             title=issue["title"],
             description=issue["description"],
@@ -341,37 +280,14 @@ class IssueService:
             difficulty=issue["difficulty"],
             status=issue["status"],
             points_assigned=issue["points_assigned"],
-            reward_listing=issue.get("reward_listing"),
-            comments=comments,
+            reward_listing=None, # Not in new schema yet
+            comments=[], # Fetched separately
             resolved_by=str(issue["resolved_by"]) if issue.get("resolved_by") else None,
             resolved_at=issue.get("resolved_at"),
             resolution_picture_url=issue.get("resolution_picture_url"),
-            resolution_latitude=resolution_lat,
-            resolution_longitude=resolution_lng,
+            resolution_latitude=None, # Extract if needed
+            resolution_longitude=None,
             verification_distance_meters=issue.get("verification_distance_meters"),
-            created_at=issue["created_at"],
-            updated_at=issue["updated_at"]
+            created_at=datetime.fromisoformat(issue["created_at"].replace('Z', '+00:00')) if isinstance(issue["created_at"], str) else issue["created_at"],
+            updated_at=datetime.fromisoformat(issue["updated_at"].replace('Z', '+00:00')) if isinstance(issue["updated_at"], str) else issue["updated_at"]
         )
-    
-    async def get_comments(self, issue_id: str):
-        issue = await self.issues_collection.find_one({"_id": ObjectId(issue_id)})
-        if not issue:
-            raise HTTPException(status_code=404, detail="Issue not found")
-        
-        comments = issue.get("comments", [])
-        formatted_comments = []
-        
-        for comment in comments:
-            formatted_comment = {
-                "_id": str(comment.get("_id", "")),
-                "user": {
-                    "id": str(comment.get("user_id", "")),
-                    "username": comment.get("username", ""),
-                    "avatar": comment.get("avatar", "")
-                },
-                "content": comment.get("comment", ""),
-                "created_at": comment.get("created_at", "")
-            }
-            formatted_comments.append(formatted_comment)
-        
-        return formatted_comments

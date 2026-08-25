@@ -8,7 +8,7 @@ from app.schemas.volunteer import (
 )
 from app.services.volunteer_service import VolunteerService
 from app.api.dependencies import get_current_user
-from app.core.database import get_database
+from app.core.database import get_db
 
 router = APIRouter(prefix="/api/issues", tags=["Volunteers"])
 
@@ -21,7 +21,7 @@ async def volunteer_for_issue(
     issue_id: str,
     volunteer_data: VolunteerCreate,
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Volunteer to solve an issue"""
     service = VolunteerService(db)
@@ -31,7 +31,7 @@ async def volunteer_for_issue(
 async def withdraw_volunteer(
     issue_id: str,
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Withdraw from volunteering"""
     service = VolunteerService(db)
@@ -40,7 +40,7 @@ async def withdraw_volunteer(
 @router.get("/{issue_id}/volunteers", response_model=List[VolunteerResponse])
 async def get_volunteers(
     issue_id: str,
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Get all volunteers for an issue"""
     service = VolunteerService(db)
@@ -55,7 +55,7 @@ async def post_discussion_message(
     issue_id: str,
     message_data: DiscussionMessageCreate,
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Post a message in volunteer discussion (volunteers only)"""
     service = VolunteerService(db)
@@ -65,7 +65,7 @@ async def post_discussion_message(
 async def get_discussion_messages(
     issue_id: str,
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Get all discussion messages (volunteers only)"""
     service = VolunteerService(db)

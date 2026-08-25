@@ -1,35 +1,27 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-# from fastapi.staticfiles import StaticFiles
-from contextlib import asynccontextmanager
-import os
-
 from app.config import settings
-from app.core.database import connect_to_mongo, close_mongo_connection
-from app.api.routes import auth, users, warriors, issues, events, rewards, volunteers, pledges
+from app.core.database import connect_to_db, close_db, engine
+from app.api.routes import auth, users, issues, rewards, warriors, events
 
+# Lifespan context manager (replaces on_event)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
-    await connect_to_mongo()
-    
-   # Only create uploads directory if using local storage
-    if not settings.use_cloudinary:
-        os.makedirs(settings.upload_dir, exist_ok=True)
-    
+    print("\n🚀 APP STARTING...")
+    await connect_to_db()
+    print("✅ APP READY!\n")
     yield
-    
     # Shutdown
-    await close_mongo_connection()
+    await close_db()
 
 app = FastAPI(
-    title="Tankas App API",
-    description="Backend API for Tankas application",
-    version="1.0.0",
-    lifespan=lifespan
+    title="Tankas API", 
+    version="2.0.0",
+    lifespan=lifespan  # Use lifespan instead of on_event
 )
 
-# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -38,27 +30,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount static files (uploads)
-# app.mount(f"/{settings.upload_dir}", StaticFiles(directory=settings.upload_dir), name="uploads")
-
-# Include routers
-app.include_router(auth.router)
-app.include_router(users.router)
-app.include_router(warriors.router)
-app.include_router(issues.router)
-app.include_router(events.router)
-app.include_router(rewards.router)
-app.include_router(volunteers.router)
-app.include_router(pledges.router)
-
-@app.get("/")
-async def root():
-    return {
-        "message": "Welcome to Tankas App API",
-        "version": "1.0.0",
-        "docs": "/docs"
-    }
+# Routes
+from app.api.routes import auth, users
+app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+app.include_router(users.router, prefix="/api/users", tags=["users"])
+app.include_router(issues.router, prefix="/api/issues", tags=["issues"])
+app.include_router(rewards.router, prefix="/api/rewards", tags=["rewards"])
+app.include_router(warriors.router, prefix="/api/warriors", tags=["warriors"])
+app.include_router(events.router, prefix="/api/events", tags=["events"])
 
 @app.get("/health")
-async def health_check():
-    return {"status": "healthy"}
+async def health():
+    return {
+        "status": "ok", 
+        "database": "connected" if engine else "not connected"
+    }

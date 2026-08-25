@@ -3,7 +3,7 @@ from typing import List
 from app.schemas.pledge import PledgeCreate, PledgeResponse
 from app.services.pledge_service import PledgeService
 from app.api.dependencies import get_current_user
-from app.core.database import get_database
+from app.core.database import get_db
 
 router = APIRouter(prefix="/api/issues", tags=["Pledges"])
 
@@ -12,7 +12,7 @@ async def create_pledge(
     issue_id: str,
     pledge_data: PledgeCreate,
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Pledge a reward for an issue"""
     service = PledgeService(db)
@@ -21,7 +21,7 @@ async def create_pledge(
 @router.get("/{issue_id}/pledges", response_model=List[PledgeResponse])
 async def get_pledges(
     issue_id: str,
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Get all pledges for an issue"""
     service = PledgeService(db)

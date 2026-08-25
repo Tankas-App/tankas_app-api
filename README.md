@@ -422,4 +422,4 @@ None at the moment. Please report any issues you encounter.
 
 ---
 
-Built with ❤️ using FastAPI and MongoDB
+Built with ❤️ using FastAPI and Supabase

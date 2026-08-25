@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Query, HTTPException
 from typing import List
-from app.core.database import get_database 
+from app.core.database import get_db 
 from app.api.dependencies import get_current_user 
 from app.schemas.reward import RewardCreate, RewardResponse 
 from bson import ObjectId 
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/rewards", tags=["Rewards"])
 async def get_all_rewards(
     limit: int = Query(100, ge=1, le=500),
     skip: int = Query(0, ge=0),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Get all available rewards"""
     rewards = await db.rewards.find({"available": True}).skip(skip).limit(limit).to_list(limit)
@@ -38,7 +38,7 @@ async def get_all_rewards(
 @router.get("/leaderboard")
 async def get_leaderboard(
     limit: int = Query(10, ge=1, le=100),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Get top users by points (leaderboard)"""
     # Note: Assuming 'points' field exists on the user document
@@ -64,7 +64,7 @@ async def get_leaderboard(
 async def create_reward(
     reward_data: RewardCreate,
     current_user: str = Depends(get_current_user), 
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """
     Creates a new reward available for redemption. 
@@ -106,7 +106,7 @@ async def create_reward(
 async def redeem_reward(
     reward_id: str,
     current_user: str = Depends(get_current_user),
-    db = Depends(get_database)
+    db = Depends(get_db)
 ):
     """Allows a user to redeem an available reward using their points."""
     try:

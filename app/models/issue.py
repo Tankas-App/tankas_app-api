@@ -1,42 +1,41 @@
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Float, Text, Boolean
+from sqlalchemy.dialects.postgresql import UUID
+from app.core.database import Base
 from datetime import datetime
-from typing import Optional, List
-from pydantic import BaseModel, Field
-from bson import ObjectId
-from app.models.user import PyObjectId
+import uuid
 
-
-class CommentModel(BaseModel):
-    user_id: PyObjectId
-    username: str
-    comment: str
-    created_at: datetime = Field(default_factory=lambda: datetime.now())
-
-class LocationModel(BaseModel):
-    type: str = "Point"
-    coordinates: List[float]
-
-class IssueModel(BaseModel):
-    id: Optional[PyObjectId] = Field(default_factory=PyObjectId, alias="_id")
-    user_id: PyObjectId
-    title: str
-    description: str
-    location: LocationModel
-    picture_url: Optional[str] = None
-    priority: str = "medium"  # low, medium, high
-    difficulty: str = "medium"  # easy, medium, hard
-    status: str = "open"  # open, in_progress, resolved
-    points_assigned: int = 0
-    reward_listing: Optional[str] = None
-    comments: List[CommentModel] = []
-    resolved_by: Optional[PyObjectId] = None
-    resolved_at: Optional[datetime] = None
-    resolution_picture_url: Optional[str] = None
-    resolution_location: Optional[dict] = None  # GeoJSON format
-    verification_distance_meters: Optional[float] = None
-    created_at: datetime = Field(default_factory=lambda: datetime.now())
-    updated_at: datetime = Field(default_factory=lambda: datetime.now())
+class Issue(Base):
+    __tablename__ = "issues"
     
-    class Config:
-        populate_by_name = True
-        arbitrary_types_allowed = True
-        json_encoders = {ObjectId: str}
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    
+    title = Column(String, nullable=False)
+    description = Column(Text, nullable=True)
+    
+    # Location (GeoJSON)
+    latitude = Column(Float, nullable=True)
+    longitude = Column(Float, nullable=True)
+    
+    picture_url = Column(String, nullable=True)
+    priority = Column(String, default="medium")  # low, medium, high
+    difficulty = Column(String, default="medium")  # easy, medium, hard
+    status = Column(String, default="open", index=True)  # open, in_progress, resolved
+    
+    points_assigned = Column(Integer, default=0)
+    reward_listing = Column(String, nullable=True)
+    
+    # Resolution
+    resolved_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    resolution_picture_url = Column(String, nullable=True)
+    resolution_latitude = Column(Float, nullable=True)
+    resolution_longitude = Column(Float, nullable=True)
+    verification_distance_meters = Column(Float, nullable=True)
+    
+    # Timestamps
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+# Alias for backward compatibility with old code
+IssueModel = Issue
